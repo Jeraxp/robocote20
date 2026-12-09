@@ -1,25 +1,17 @@
-import { createCallbackId, postCalcular, type CalcularPayload } from '../segfy/calcular.js';
+import { runSegfyQuote } from '../quote/runSegfyQuote.js';
+import type { CalcularPayload } from '../segfy/calcular.js';
 import { getInsurersForResidence } from '../segfy/companies.js';
-import { openSocket, closeSocket, waitForSocketConnect } from '../segfy/socket.js';
 import { splitStreetType, normalizeUf, SEGFY_STREET_TYPES } from '../segfy/cep.js';
-import { getQuoteSummary, type QuoteSummary } from '../quote/summary.js';
-import { dumpJSON } from '../utils/logger.js';
 import { getTenantQuoteConfig, type CoverageResidencial } from '../tenant/quoteConfig.js';
 import {
   DEFAULT_QUOTE_TIMEOUT_MS,
-  MAX_QUOTE_TIMEOUT_MS,
   REAL_MODE,
   buildReference,
-  calculateStatus,
   dateInSaoPaulo,
-  eventCounts,
-  extractGuid,
   normalizeDate,
   normalizeDigits,
   normalizeRenewal,
   normalizeSex,
-  wait,
-  waitForResultWindow,
   type AutoF1QuoteRun,
 } from './autoF1.js';
 
@@ -32,7 +24,7 @@ import {
  * não default silencioso (o normalizeZip do auto com fallback Av. Paulista
  * seria uma cotação errada neste ramo — o CEP É o risco).
  *
- * A mecânica socket → calculate → janela de resultados → show-results é a
+ * A mecânica calculate → show-results é a
  * mesma do auto e vem das helpers de autoF1.ts; só o payload e o path mudam.
  */
 
@@ -142,7 +134,6 @@ export function buildResidencialPayload(
   answers: Record<string, string>,
   coverage: CoverageResidencial,
   insurers: Array<{ name: string; commission: number }>,
-  callbackId: string,
   reference: string,
 ): unknown {
   assertRequired(answers);
@@ -175,7 +166,6 @@ export function buildResidencialPayload(
     config: {
       insurers,
       reference,
-      callback: callbackId,
     },
     data: {
       quotation_id: reference,
@@ -222,28 +212,12 @@ export function buildResidencialPayload(
   return payload;
 }
 
-async function getResidencialSummaryWithRetry(guid: string): Promise<QuoteSummary> {
-  let lastError: Error | null = null;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      // getQuoteSummary roteia o show-results pelo ramo (camada de apresentação).
-      return await getQuoteSummary(guid, undefined, undefined, 'residencial');
-    } catch (e) {
-      lastError = e as Error;
-      await wait(1500);
-    }
-  }
-  throw lastError ?? new Error('Não foi possível normalizar o resultado da cotação.');
-}
-
 export async function runResidencialQuote(
   request: ResidencialQuoteRequest,
   timeoutMs = DEFAULT_QUOTE_TIMEOUT_MS,
   tenantId?: string,
 ): Promise<AutoF1QuoteRun> {
   const startedAt = Date.now();
-  const callbackId = createCallbackId();
-  const safeTimeoutMs = Math.min(Math.max(timeoutMs, 5000), MAX_QUOTE_TIMEOUT_MS);
   const mode = request.answers.mode?.trim() || REAL_MODE;
 
   const effectiveTenantId = (tenantId ?? process.env.ROBOCOTE_TENANT_ID ?? 'rpi').trim();
@@ -266,50 +240,6 @@ export async function runResidencialQuote(
   }));
 
   const reference = buildReference('res');
-  const payload = buildResidencialPayload(request.answers, coverage, insurers, callbackId, reference) as CalcularPayload;
-  const session = openSocket(callbackId);
-
-  try {
-    await waitForSocketConnect(session, 8000);
-    const calculate = await postCalcular(payload, callbackId, 'residence');
-    const guid = extractGuid(calculate);
-    const timedOut = await waitForResultWindow(session, safeTimeoutMs);
-    const events = await closeSocket(session, `res_f1_${callbackId.slice(0, 8)}`);
-    const quoteSummary = await getResidencialSummaryWithRetry(guid);
-    const counts = eventCounts(events);
-
-    const response: AutoF1QuoteRun = {
-      ok: true,
-      source: 'segfy-calculate-socket',
-      guid,
-      callbackId,
-      quoteRoomPath: `/quote-room/${guid}`,
-      quoteSummary,
-      socketConnectedBeforeCalculate: true,
-      calculateStatus: calculateStatus(calculate),
-      mode,
-      vehicleProfile: 'none',
-      ramo: 'residencial',
-      events: {
-        ...counts,
-        timedOut,
-      },
-      elapsedMs: Date.now() - startedAt,
-    };
-
-    await dumpJSON(`res_f1_result_${guid}`, {
-      callbackId,
-      guid,
-      mode,
-      ramo: 'residencial',
-      events: response.events,
-      elapsedMs: response.elapsedMs,
-      quoteSummary,
-    });
-
-    return response;
-  } catch (e) {
-    await closeSocket(session, `res_f1_${callbackId.slice(0, 8)}_aborted`);
-    throw e;
-  }
+  const payload = buildResidencialPayload(request.answers, coverage, insurers, reference) as CalcularPayload;
+  return runSegfyQuote(payload, 'residencial', mode, 'none', startedAt, timeoutMs);
 }

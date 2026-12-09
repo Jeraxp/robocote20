@@ -91,7 +91,7 @@ function corpo(payload: object): unknown {
 }
 
 test('pedido de carro montado pelo motor cumpre o contrato da Segfy', () => {
-  const { payload } = buildAutoF1Payload(respostas(), 'callback-teste', {
+  const { payload } = buildAutoF1Payload(respostas(), {
     coverage: COBERTURA,
     insurers: SEGURADORAS,
     vehicleType: 'car',
@@ -110,7 +110,6 @@ test('pedido de moto montado pelo motor cumpre o contrato da Segfy', () => {
       marital_status: 'Casado(a)',
       residence_garage: 'Sim, com portão eletrônico',
     }),
-    'callback-teste',
     { coverage: COBERTURA, insurers: SEGURADORAS, vehicleType: 'motorcycle' },
   );
   assert.deepEqual(checkAgainstSchema(corpo(payload), schema), []);
@@ -118,7 +117,7 @@ test('pedido de moto montado pelo motor cumpre o contrato da Segfy', () => {
 
 test('rótulos do cliente e códigos legados caem nos códigos vivos do contrato', () => {
   const montar = (over: Record<string, string>) =>
-    buildAutoF1Payload(respostas(over), 'callback-teste', { coverage: COBERTURA, insurers: SEGURADORAS, vehicleType: 'car' }).payload
+    buildAutoF1Payload(respostas(over), { coverage: COBERTURA, insurers: SEGURADORAS, vehicleType: 'car' }).payload
       .data as { main_driver: { marital_status: string }; questionnaire: { residence_garage: string } };
 
   for (const estadoCivil of ['Viúvo(a)', 'widowed', 'widower']) {

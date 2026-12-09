@@ -19,13 +19,13 @@ export interface ResultadoResponse {
 /**
  * POST /api/<ramo>/version/1.0/show-results — Nova Jornada.
  *
- * Fallback de reconciliação: recupera resultados já chegados de uma cotação.
- * Em tempo real, use socket.io aberto antes de `/calculate`.
+ * Recupera os resultados já disponíveis para o GUID aceito no cálculo.
  * O body é idêntico entre vehicle e residence; só o path muda.
  */
 export async function getResultado(
   request: ResultadoRequest | string,
   ramo: SegfyRamo = 'vehicle',
+  signal?: AbortSignal,
 ): Promise<SegfyResponse<ResultadoResponse>> {
   const data = typeof request === 'string'
     ? { guid: request, id: '', multicalculo_id: '' }
@@ -38,7 +38,8 @@ export async function getResultado(
   return segfyPOST<ResultadoResponse>(
     segfyRamoPath(ramo, 'show-results'),
     { data },
-    `show_results_${data.guid || data.id || data.multicalculo_id || 'unknown'}`,
+    undefined,
     'body_config_token',
+    signal,
   );
 }

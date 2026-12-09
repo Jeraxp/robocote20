@@ -326,6 +326,10 @@ async function triggerCalculate(
       ramo,
     );
     const link = buildQuoteLink(result.guid, ramo);
+    if (!result.quoteSummary) {
+      const topReply = `Cotação em processamento. Acompanhe os resultados neste link: ${link}\n\n_${QUOTE_DISCLAIMER}_`;
+      return { guid: result.guid, link, topReply };
+    }
     const top = result.quoteSummary.options
       .filter((o) => o.category === 'principal')
       .slice(0, 3)
@@ -443,7 +447,7 @@ export async function runConversationTurn(
 
   if (session.completed) {
     // Pós-cotação ainda não tem fluxo dedicado. Resposta gentil temporária.
-    const reply = 'Sua cotação tá pronta acima. Em breve eu vou poder te explicar as opções por aqui também — por enquanto, dá uma olhada no link que mandei.\n\nSe quiser fazer outra cotação, é só dizer "nova cotação" que eu recomeço.';
+    const reply = 'Você pode acompanhar sua cotação pelo link que mandei acima.\n\nSe quiser fazer outra cotação, é só dizer "nova cotação" que eu recomeço.';
     await deps.send(reply);
     const persisted = await sessionStore.upsert(recordTurn(session, inbound, reply, 'none'));
     return { replySent: reply, action: 'none', sessionAfter: persisted };

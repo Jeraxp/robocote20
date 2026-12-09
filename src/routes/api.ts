@@ -24,7 +24,7 @@ import {
   SESSION_COOKIE,
 } from '../auth/session.js';
 import { getPostgresPool } from '../db/postgres.js';
-import { getQuoteSummary, type QuoteCustomerInfo, type CoveragePreference } from '../quote/summary.js';
+import { getQuoteSummary, QuoteResultsPending, type QuoteCustomerInfo, type CoveragePreference } from '../quote/summary.js';
 import { cacheQuoteContext, readQuoteContext } from '../quote/contextCache.js';
 import { getAgentName } from '../tenant/agent.js';
 import {
@@ -1047,13 +1047,16 @@ api.get('/cotacoes/:guid/resumo', async (c) => {
     const ramoUrl = c.req.query('ramo');
     const ramo = ctx?.ramo
       ?? (ramoUrl === 'residencial' || ramoUrl === 'moto' || ramoUrl === 'caminhao' ? ramoUrl : undefined);
-    const summary = await getQuoteSummary(guid, ctx?.info, agentName, ramo);
+    const summary = await getQuoteSummary(guid, ctx?.info, agentName, ramo, AbortSignal.timeout(9000));
     return c.json(summary);
   } catch (e) {
+    if (e instanceof QuoteResultsPending) {
+      return c.json({ ok: true, estado: 'em_processamento', guid }, 202);
+    }
     return c.json(
       {
         ok: false,
-        error: (e as Error).message,
+        error: 'A consulta à Segfy está temporariamente indisponível.',
         source: 'segfy-show-results',
         guid,
       },
@@ -1097,7 +1100,7 @@ api.post('/jornadas/auto/f1/cotacao', async (c) => {
       {
         ok: false,
         error: (e as Error).message,
-        source: 'segfy-calculate-socket',
+        source: 'segfy-calculate-show-results',
       },
       502,
     );

@@ -17,7 +17,7 @@ const { buildResidencialPayload, deriveSum, parseMoney } = await import('../../s
 const INSURERS = [{ name: 'porto', commission: 10 }];
 
 type Payload = {
-  config: { insurers: unknown; reference: string; callback: string };
+  config: { insurers: unknown; reference: string };
   data: {
     quotation_id: string;
     quotation_date: string;
@@ -32,7 +32,7 @@ type Payload = {
 };
 
 function montar(over: Record<string, string> = {}): Payload {
-  return buildResidencialPayload(respostasResidencial(over), COBERTURA_RESIDENCIAL, INSURERS, 'CB-1', 'robocote-res-teste') as Payload;
+  return buildResidencialPayload(respostasResidencial(over), COBERTURA_RESIDENCIAL, INSURERS, 'robocote-res-teste') as Payload;
 }
 
 test('customer: CPF vira pessoa física, celular é "celphone" (1 L) e documento só dígitos', () => {
@@ -139,9 +139,9 @@ test('questionnaire_residence: 6 booleans dos answers; ausente = false (não afi
   assert.equal(semRespostas.new_property, false);
 });
 
-test('config e datas: insurers/reference/callback e vigência de 1 ano', () => {
+test('config e datas: insurers/reference e vigência de 1 ano', () => {
   const p = montar();
-  assert.deepEqual(p.config, { insurers: INSURERS, reference: 'robocote-res-teste', callback: 'CB-1' });
+  assert.deepEqual(p.config, { insurers: INSURERS, reference: 'robocote-res-teste' });
   assert.equal(p.data.quotation_id, 'robocote-res-teste');
   assert.match(p.data.quotation_date, /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(p.data.validity_start, p.data.quotation_date);

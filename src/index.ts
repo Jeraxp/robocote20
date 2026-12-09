@@ -110,7 +110,7 @@ serve({ fetch: app.fetch, port }, (info) => {
   console.log('   POST /api/assistente/rag/search   (busca semântica em base RAG, quando configurada)');
   console.log('   GET  /api/painel/leads          (leads, conversas e interações sanitizadas)');
   console.log('   POST /api/painel/leads/manual   (cadastro manual de lead para o Kanban)');
-  console.log('   POST /api/jornadas/auto/f1/cotacao (Webchat F1 -> socket -> calculate -> Quote Room)');
+  console.log('   POST /api/jornadas/auto/f1/cotacao (calculate -> GUID -> Quote Room)');
   console.log('   GET  /api/cotacoes/:guid/resumo  (DTO seguro para Quote Room)');
   console.log('   GET  /test/auth                    (gera Bearer / força refresh com ?refresh=1)');
   console.log('   GET  /test/marcas/:tipo            (carro|moto|caminhao)');
@@ -120,7 +120,7 @@ serve({ fetch: app.fetch, port }, (info) => {
   console.log('   GET  /test/placa/:placa            (STUB — indisponível na NJ)');
   console.log('   GET  /test/condutor/:cpf           (STUB — só em Residence)');
   console.log('   POST /test/calcular                (só dispara; sem listener)');
-  console.log('   POST /test/cotacao?timeoutMs=30000 (socket.io ANTES do calculate)');
+  console.log('   POST /test/cotacao                 (envia calculate e devolve o GUID)');
   console.log('   GET  /test/resultado/:guid         (fallback POST show-results)');
   console.log('   GET  /test/listen/:roomId?timeoutMs=15000');
   console.log('   GET  /test/diagnostico/token-transport?run=1');

@@ -6,9 +6,9 @@ import { getProfissoes } from '../segfy/profissoes.js';
 import { getRenovacao } from '../segfy/renovacao.js';
 import { buscarPorPlaca } from '../segfy/placa.js';
 import { buscarCondutor } from '../segfy/condutor.js';
-import { createCallbackId, postCalcular, type CalcularPayload } from '../segfy/calcular.js';
+import { extractGuid, postCalcular, type CalcularPayload } from '../segfy/calcular.js';
 import { getResultado } from '../segfy/resultado.js';
-import { openSocket, closeSocket, listenFor, waitForSocketConnect } from '../segfy/socket.js';
+import { listenFor } from '../segfy/socket.js';
 import { runTokenTransportDiagnostic } from '../segfy/diagnostico.js';
 import { exigirRotasDeTeste } from './rotasDeTeste.js';
 
@@ -76,54 +76,25 @@ test.get('/condutor/:cpf', async (c) => {
   return c.json(r);
 });
 
-/**
- * Fluxo completo de cotação (Nova Jornada):
- * 1. Abre socket.io com roomId gerado
- * 2. POST /calculate com config.callback = roomId
- * 3. Escuta `timeoutMs` (default 30s)
- * 4. Fecha socket e retorna eventos coletados + resposta do calculate
- */
+// Bancada: dispara uma vez e devolve o GUID para consultar o resultado.
 test.post('/cotacao', async (c) => {
   const payload = (await c.req.json()) as CalcularPayload;
-  const timeoutMs = Number(c.req.query('timeoutMs') ?? '30000');
-  const connectTimeoutMs = Number(c.req.query('connectTimeoutMs') ?? '5000');
-  const callbackId = createCallbackId();
-  const session = openSocket(callbackId);
-
   try {
-    await waitForSocketConnect(session, connectTimeoutMs);
-    const calcResult = await postCalcular(payload, callbackId);
-
-    await new Promise((res) => setTimeout(res, timeoutMs));
-    const events = await closeSocket(session, `cotacao_${callbackId.slice(0, 8)}`);
-
+    const calculate = await postCalcular(payload);
+    const guid = extractGuid(calculate);
     return c.json({
-      callbackId,
-      socket_connected_before_calculate: true,
-      calculate_response: calcResult.response,
-      socket_events: events,
-      event_count: events.length,
+      guid, calculate_response: calculate,
+      resultado: `/test/resultado/${encodeURIComponent(guid)}`,
     });
   } catch (e) {
-    const events = await closeSocket(session, `cotacao_${callbackId.slice(0, 8)}_aborted`);
-    return c.json(
-      {
-        ok: false,
-        callbackId,
-        socket_connected_before_calculate: false,
-        error: (e as Error).message,
-        socket_events: events,
-        event_count: events.length,
-      },
-      502,
-    );
+    return c.json({ ok: false, error: (e as Error).message }, 502);
   }
 });
 
 test.post('/calcular', async (c) => {
   const payload = (await c.req.json()) as CalcularPayload;
-  const r = await postCalcular(payload);
-  return c.json(r);
+  const response = await postCalcular(payload);
+  return c.json({ response });
 });
 
 test.get('/resultado/:id', async (c) => {

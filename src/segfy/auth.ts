@@ -26,7 +26,7 @@ interface AuthTokenResponse {
   expires_in: number;
 }
 
-export async function getBearer(forceRefresh = false): Promise<string> {
+export async function getBearer(forceRefresh = false, signal?: AbortSignal): Promise<string> {
   if (!forceRefresh && cache && Date.now() - cache.fetchedAt < cache.expiresInMs) {
     return cache.token;
   }
@@ -37,6 +37,7 @@ export async function getBearer(forceRefresh = false): Promise<string> {
   const start = Date.now();
   const res = await fetch(url, {
     method: 'POST',
+    signal,
     headers: { Authorization: `Basic ${basic}` },
   });
   const timeMs = Date.now() - start;

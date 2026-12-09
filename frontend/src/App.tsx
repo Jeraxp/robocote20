@@ -151,11 +151,12 @@ function findOption(summary: QuoteSummary, optionId: string): QuoteOptionSummary
   return summary.options.find((option) => option.id === optionId) ?? summary.options[0];
 }
 
-async function fetchQuoteSummary(guid: string): Promise<QuoteSummary> {
+async function fetchQuoteSummary(guid: string, signal: AbortSignal): Promise<QuoteSummary | null> {
   // O ramo vem na URL da sala: o servidor perde o contexto em memória no deploy.
   const ramo = new URLSearchParams(window.location.search).get('ramo');
   const query = ramo ? `?ramo=${encodeURIComponent(ramo)}` : '';
-  const response = await fetch(`/api/cotacoes/${encodeURIComponent(guid)}/resumo${query}`);
+  const response = await fetch(`/api/cotacoes/${encodeURIComponent(guid)}/resumo${query}`, { signal });
+  if (response.status === 202 || response.status === 429 || response.status >= 500) return null;
   const body = (await response.json()) as QuoteSummary | { ok: false; error?: string };
   if (!response.ok || body.ok !== true) {
     throw new Error('error' in body && body.error ? body.error : 'Não foi possível carregar a cotação.');
@@ -190,10 +191,10 @@ function AppHeader({ status = 'Cotação validada pelas seguradoras' }: { status
 function LoadingState(): JSX.Element {
   return (
     <main className="page-shell loading-shell">
-      <section className="loading-panel">
+      <section className="loading-panel" role="status">
         <div className="loader-ring" />
-        <h1>Preparando sua cotação</h1>
-        <p>Organizando opções e coberturas em uma visão consultiva.</p>
+        <h1>Cotação em processamento</h1>
+        <p>As opções aparecerão aqui conforme as seguradoras responderem.</p>
       </section>
     </main>
   );
@@ -741,18 +742,42 @@ export function App(): JSX.Element {
   useEffect(() => {
     if (mode !== 'quote-room') return undefined;
     const abort = new AbortController();
+    const limit = Date.now() + 90_000;
+    let timer: number | undefined;
+    let delay = 3000;
+    let hasSummary = false;
     setError(null);
     setSummary(null);
 
-    fetchQuoteSummary(guid)
-      .then((nextSummary) => {
-        if (!abort.signal.aborted) setSummary(nextSummary);
-      })
-      .catch((e: Error) => {
-        if (!abort.signal.aborted) setError(e.message);
-      });
+    async function refreshQuote() {
+      try {
+        const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(12_000)]);
+        const nextSummary = await fetchQuoteSummary(guid, signal);
+        if (abort.signal.aborted) return;
+        if (nextSummary) {
+          hasSummary = true;
+          setSummary(nextSummary);
+        }
+      } catch (e) {
+        if (abort.signal.aborted) return;
+        if (!(e instanceof TypeError || (e instanceof DOMException && e.name === 'TimeoutError'))) {
+          if (!hasSummary) setError((e as Error).message);
+          return;
+        }
+      }
+      if (Date.now() + delay <= limit) {
+        timer = window.setTimeout(() => void refreshQuote(), delay);
+        delay = Math.min(delay + 1000, 10_000);
+      } else if (!hasSummary) {
+        setError('Ainda não há opções calculadas. Você pode consultar novamente nesta mesma página.');
+      }
+    }
 
-    return () => abort.abort();
+    void refreshQuote();
+    return () => {
+      abort.abort();
+      window.clearTimeout(timer);
+    };
   }, [guid, mode, retryKey]);
 
   if (mode === 'painel') {
@@ -766,7 +791,7 @@ export function App(): JSX.Element {
 
   return (
     <>
-      <AppHeader />
+      <AppHeader status={summary ? 'Cotação validada pelas seguradoras' : 'Consultando seguradoras'} />
       {summary ? (
         <QuoteRoom summary={summary} />
       ) : error ? (

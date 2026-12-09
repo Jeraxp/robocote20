@@ -35,6 +35,7 @@ interface SegfyRequestOptions {
   body?: Record<string, unknown>;
   tokenTransport?: TokenTransport;
   logName?: string;
+  signal?: AbortSignal;
 }
 
 /**
@@ -110,8 +111,9 @@ export async function segfyRequest<T = unknown>({
   body = {},
   tokenTransport = method === 'GET' ? 'query_corretora_token' : 'body_corretora_token',
   logName,
+  signal,
 }: SegfyRequestOptions): Promise<SegfyResponse<T>> {
-  const bearer = await getBearer();
+  const bearer = await getBearer(false, signal);
   const url = new URL(path, BASE_URL);
   for (const [key, value] of Object.entries(query)) {
     url.searchParams.set(key, String(value));
@@ -123,6 +125,7 @@ export async function segfyRequest<T = unknown>({
   const start = Date.now();
   const res = await fetch(url.toString(), {
     method,
+    signal,
     headers: {
       Authorization: `Bearer ${bearer}`,
       ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
@@ -151,7 +154,7 @@ export async function segfyRequest<T = unknown>({
         body: method === 'POST' ? payload : undefined,
       },
       response: result,
-    });
+    }).catch(() => console.warn(`[segfy] Falha ao gravar log de ${method} ${path}`));
   }
   console.log(`→ ${method} ${path} (${timeMs}ms) HTTP ${res.status} [${tokenTransport}]`);
   return result;
@@ -171,6 +174,7 @@ export async function segfyPOST<T = unknown>(
   bodyData: Record<string, unknown>,
   logName?: string,
   tokenTransport: TokenTransport = 'body_corretora_token',
+  signal?: AbortSignal,
 ): Promise<SegfyResponse<T>> {
-  return segfyRequest<T>({ method: 'POST', path, body: bodyData, logName, tokenTransport });
+  return segfyRequest<T>({ method: 'POST', path, body: bodyData, logName, tokenTransport, signal });
 }

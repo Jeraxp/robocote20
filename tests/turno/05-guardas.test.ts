@@ -86,6 +86,23 @@ test('cotação repetida dentro de 60s reenvia o link sem recalcular', async () 
   assert.equal(ctrl.quotePayload, null, 'a jornada de cotação NÃO pode ser chamada de novo');
 });
 
+test('cotação aceita sem preço entrega o link e persiste o GUID no atendimento', async () => {
+  const p = phone(901);
+  await sessionStore.upsert({ ...createInitialSessionState(chave(p)), stepId: 'quote_link' });
+  ctrl.quoteMode = 'ok';
+  ctrl.quoteResult = { guid: 'GUID-PROCESSANDO', quoteSummary: null };
+  try {
+    const r = await processWhatsappTurn(inbound('pode calcular', { fromPhone: p }));
+    assert.match(r.replySent ?? '', /Cotação em processamento.*GUID-PROCESSANDO/);
+    assert.equal((await sessionStore.get(chave(p)))?.lastGuid, 'GUID-PROCESSANDO');
+    ctrl.quotePayload = null;
+    await processWhatsappTurn(inbound('pode calcular', { fromPhone: p }));
+    assert.equal(ctrl.quotePayload, null);
+  } finally {
+    ctrl.quoteResult = null;
+  }
+});
+
 test('passados os 60s, a mesma confirmação recalcula de verdade', async () => {
   const p = phone(154);
   await sessionStore.upsert({

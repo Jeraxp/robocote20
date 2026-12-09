@@ -27,7 +27,7 @@
 </head>
 <body>
   <h1>🔥 Robocote 2.0 — Spike Segfy Nova Jornada</h1>
-  <p class="lead">Casa nova de pé. Auth Bearer, token da corretora, catálogo, cálculo, socket.io e DTO seguro validados.</p>
+  <p class="lead">Casa nova de pé. Auth Bearer, token da corretora, catálogo, cálculo e consulta por GUID disponíveis.</p>
 
   <div class="panel">
     <h2>Quote Room <span class="pill green">apresentação consultiva</span></h2>
@@ -96,7 +96,7 @@
   </div>
 
   <div class="panel">
-    <h2>4. Cotação completa (socket.io antes do calculate) <span class="pill amber">precisa corretora_token</span></h2>
+    <h2>4. Envio de cotação e obtenção do GUID <span class="pill amber">precisa corretora_token</span></h2>
     <div class="row">
       <div style="flex: 1 0 100%;">
         <label>Payload JSON (12 grupos — vigência, seguro, localização, cliente, veículo, risco, condutor_principal, condutores_adicionais, cobertura, comissao)</label>
@@ -113,7 +113,6 @@
   "comissao": {}
 }</textarea>
       </div>
-      <div><label>timeoutMs (listener)</label><input id="cot-timeout" type="number" value="30000" /></div>
       <button onclick="dispararCotacao()">POST /test/cotacao</button>
     </div>
     <pre id="out-cotacao">—</pre>
@@ -162,7 +161,6 @@
       call(`/test/modelos?brand_id=${encodeURIComponent(m)}&model_year=${a}&vehicle_type=${v}`, 'out-modelos');
     }
     function dispararCotacao() {
-      const t = document.getElementById('cot-timeout').value;
       let payload;
       try {
         payload = JSON.parse(document.getElementById('cot-payload').value);
@@ -170,7 +168,7 @@
         document.getElementById('out-cotacao').textContent = 'JSON inválido: ' + e.message;
         return;
       }
-      call(`/test/cotacao?timeoutMs=${t}`, 'out-cotacao', {
+      call('/test/cotacao', 'out-cotacao', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

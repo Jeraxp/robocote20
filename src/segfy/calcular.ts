@@ -1,67 +1,39 @@
 import { randomUUID } from 'crypto';
 import { segfyPOST, type SegfyResponse } from './client.js';
 
-/**
- * POST /api/vehicle/version/1.0/calculate — Nova Jornada
- *
- * Diferenças do legado:
- * - JSON body (não form-urlencoded)
- * - `config.callback` carrega o `roomId` (UUID nosso) — Segfy publica resultados
- *   nesse canal via socket.io em `https://socket-io.segfy.com`
- * - O token da corretora é injetado como `config.token` pelo `segfyPOST`
- *
- * Schema do payload de 12 grupos (vigencia, seguro, localizacao, cliente, veiculo,
- * risco, condutor_principal, condutores_adicionais, cobertura, comissao) ainda é
- * Record genérico — vamos refinar quando primeiro 200 OK vier.
- */
 export type CalcularPayload = Record<string, unknown>;
-
-/**
- * Ramos da API Segfy que compartilham a mesma mecânica calculate → socket →
- * show-results. O path muda, o envelope (config.token, callback, guid) não.
- */
 export type SegfyRamo = 'vehicle' | 'residence';
 
-/** Path versionado de um recurso do ramo: `/api/<ramo>/version/1.0/<recurso>`. */
 export function segfyRamoPath(ramo: SegfyRamo, resource: string): string {
   return `/api/${ramo}/version/1.0/${resource}`;
 }
 
-export interface CalcularResponse {
-  id?: number | string;
+interface CalcularResponse {
+  guid?: string;
   status?: string;
-  [key: string]: unknown;
-}
-
-export interface CalcularResult {
-  response: SegfyResponse<CalcularResponse>;
-  /** UUID gerado pra esta cotação — use o mesmo como roomId no socket.io listener. */
-  callbackId: string;
-}
-
-export function createCallbackId(): string {
-  return randomUUID();
+  validations?: unknown;
 }
 
 export async function postCalcular(
   payload: CalcularPayload,
-  callbackId = createCallbackId(),
   ramo: SegfyRamo = 'vehicle',
-): Promise<CalcularResult> {
-  const fullPayload = {
-    ...payload,
-    config: {
-      ...(typeof payload.config === 'object' && payload.config !== null ? payload.config : {}),
-      callback: callbackId,
-    },
-  };
-  // Nome do dump do vehicle fica como sempre foi; só os outros ramos ganham prefixo.
-  const logPrefix = ramo === 'vehicle' ? 'calcular' : `calcular_${ramo}`;
-  const response = await segfyPOST<CalcularResponse>(
+): Promise<SegfyResponse<CalcularResponse>> {
+  // A consulta por GUID dispensa callback. Retira o campo até em payloads antigos da bancada.
+  const config = typeof payload.config === 'object' && payload.config !== null ? { ...payload.config } : {};
+  Reflect.deleteProperty(config, 'callback');
+  return segfyPOST<CalcularResponse>(
     segfyRamoPath(ramo, 'calculate'),
-    fullPayload,
-    `${logPrefix}_${callbackId.slice(0, 8)}`,
+    { ...payload, config },
+    `calcular_${ramo}_${randomUUID().slice(0, 8)}`,
     'body_config_token',
   );
-  return { response, callbackId };
+}
+
+export function extractGuid({ ok, body }: SegfyResponse<CalcularResponse>): string {
+  if (ok && body && typeof body.guid === 'string' && body.guid.trim()) return body.guid.trim();
+  if (body && typeof body.status === 'string') {
+    const issues = body.validations ? `: ${JSON.stringify(body.validations)}` : '';
+    throw new Error(`Segfy calculate retornou ${body.status}${issues}`);
+  }
+  throw new Error('A Segfy respondeu o calculate, mas não devolveu GUID da cotação.');
 }

@@ -13,8 +13,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const RAIZ = new URL('../../src', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1');
+const RAIZ = fileURLToPath(new URL('../../src', import.meta.url));
 
 async function arquivosTs(dir: string): Promise<string[]> {
   const entradas = await readdir(dir, { withFileTypes: true });

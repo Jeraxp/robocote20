@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 function arquivosTs(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -17,7 +18,7 @@ function arquivosTs(dir: string): string[] {
 }
 
 test('nenhum código fora do contrato no código-fonte', () => {
-  const raiz = new URL('../../src', import.meta.url).pathname;
+  const raiz = fileURLToPath(new URL('../../src', import.meta.url));
   const proibidos = ["'widowed'", 'yes_no_electronic_gate'];
   const achados: string[] = [];
   for (const arq of arquivosTs(raiz)) {

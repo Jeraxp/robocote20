@@ -1,10 +1,9 @@
+import { runSegfyQuote, type AutoF1QuoteRun } from '../quote/runSegfyQuote.js';
+export type { AutoF1QuoteRun } from '../quote/runSegfyQuote.js';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { createCallbackId, postCalcular, type CalcularPayload, type CalcularResult } from '../segfy/calcular.js';
+import type { CalcularPayload } from '../segfy/calcular.js';
 import { getInsurersForVehicleType } from '../segfy/companies.js';
-import { openSocket, closeSocket, waitForSocketConnect, type SocketEvent, type SocketSession } from '../segfy/socket.js';
-import { getQuoteSummary, type QuoteSummary } from '../quote/summary.js';
-import { dumpJSON } from '../utils/logger.js';
 import {
   getTenantQuoteConfig,
   isVehicleRamo,
@@ -14,14 +13,6 @@ import {
 } from '../tenant/quoteConfig.js';
 
 export const DEFAULT_QUOTE_TIMEOUT_MS = 45000;
-export const MAX_QUOTE_TIMEOUT_MS = 90000;
-// Quando 1 seguradora responde rápido com exception e as outras demoram, 4s era
-// curto demais e desconectava antes das demais retornarem. Subido pra 15s.
-const RESULT_IDLE_MS = 15000;
-// Tempo mínimo de espera após receber o 1º RESULT, dando chance pras seguradoras
-// lentas responderem mesmo que a Segfy não emita mais STEPs.
-const MIN_WAIT_AFTER_FIRST_RESULT_MS = 12000;
-
 export const REAL_MODE = 'real';
 
 const autoF1AnswersSchema = z.object({
@@ -72,34 +63,6 @@ export const autoF1QuoteRequestSchema = z.object({
 });
 
 export type AutoF1QuoteRequest = z.infer<typeof autoF1QuoteRequestSchema>;
-
-export interface AutoF1QuoteRun {
-  ok: true;
-  source: 'segfy-calculate-socket';
-  guid: string;
-  callbackId: string;
-  quoteRoomPath: string;
-  quoteSummary: QuoteSummary;
-  socketConnectedBeforeCalculate: true;
-  calculateStatus: string;
-  mode: string;
-  /** 'none' quando o ramo não tem veículo (residencial). */
-  vehicleProfile: 'catalog_fipe' | 'none';
-  /**
-   * Ramo da jornada que gerou a cotação. Estruturalmente igual ao JourneyRamo
-   * de core/conversation/steps — declarado inline pra journey/ não depender do
-   * núcleo. Ausente = 'auto' (runs anteriores a este campo).
-   */
-  ramo?: VehicleRamo | 'residencial';
-  events: {
-    total: number;
-    result: number;
-    pdf: number;
-    step: number;
-    timedOut: boolean;
-  };
-  elapsedMs: number;
-}
 
 export function dateInSaoPaulo(offsetYears = 0, offsetDays = 0): string {
   const now = new Date();
@@ -318,7 +281,6 @@ export interface TenantQuoteContext {
 
 export function buildAutoF1Payload(
   request: AutoF1QuoteRequest,
-  callbackId: string,
   tenantContext: TenantQuoteContext,
 ): { payload: CalcularPayload; vehicleProfile: ResolvedVehicleProfile['profile'] } {
   const { answers } = request;
@@ -342,7 +304,6 @@ export function buildAutoF1Payload(
     config: {
       insurers: tenantContext.insurers,
       reference,
-      callback: callbackId,
     },
     data: {
       quotation_id: reference,
@@ -429,126 +390,12 @@ function mapAutoCoverageToSegfy(c: CoverageAuto): Record<string, unknown> {
   };
 }
 
-function eventAction(event: SocketEvent): string {
-  return String(event.action ?? event.status ?? '').toUpperCase();
-}
-
-export function eventCounts(events: SocketEvent[]): AutoF1QuoteRun['events'] {
-  return {
-    total: events.length,
-    result: events.filter((event) => eventAction(event) === 'RESULT').length,
-    pdf: events.filter((event) => eventAction(event) === 'PDF').length,
-    step: events.filter((event) => eventAction(event) === 'STEP').length,
-    timedOut: false,
-  };
-}
-
-export function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/** Espera a janela de resultados no socket. Devolve true quando estourou o timeout. */
-export async function waitForResultWindow(session: SocketSession, timeoutMs: number): Promise<boolean> {
-  const startedAt = Date.now();
-  let lastEventCount = session.events.length;
-  let lastEventAt = Date.now();
-  let firstResultAt: number | null = null;
-
-  while (Date.now() - startedAt < timeoutMs) {
-    if (session.events.length !== lastEventCount) {
-      lastEventCount = session.events.length;
-      lastEventAt = Date.now();
-    }
-
-    const stepCompanies = collectCompanies(session.events, 'STEP');
-    const resultCompanies = collectCompanies(session.events, 'RESULT');
-    const resultCount = resultCompanies.size;
-
-    if (resultCount > 0 && firstResultAt === null) {
-      firstResultAt = Date.now();
-    }
-
-    // Todas as companies que iniciaram (STEP) já retornaram RESULT — saída limpa.
-    if (
-      stepCompanies.size > 0 &&
-      resultCount >= stepCompanies.size &&
-      [...stepCompanies].every((c) => resultCompanies.has(c))
-    ) {
-      return false;
-    }
-
-    // Janela ociosa: nenhum evento há RESULT_IDLE_MS, mas respeitando o mínimo
-    // de espera após o primeiro RESULT (algumas seguradoras demoram mais).
-    if (
-      resultCount > 0 &&
-      Date.now() - lastEventAt >= RESULT_IDLE_MS &&
-      firstResultAt !== null &&
-      Date.now() - firstResultAt >= MIN_WAIT_AFTER_FIRST_RESULT_MS
-    ) {
-      return false;
-    }
-
-    await wait(500);
-  }
-
-  return true;
-}
-
-function collectCompanies(events: SocketEvent[], action: 'STEP' | 'RESULT'): Set<string> {
-  const set = new Set<string>();
-  for (const event of events) {
-    if (eventAction(event) !== action) continue;
-    const data = event.data as { company?: { name?: string } } | undefined;
-    const name = data?.company?.name;
-    if (typeof name === 'string' && name.trim()) set.add(name.trim().toLowerCase());
-  }
-  return set;
-}
-
-export function extractGuid(result: CalcularResult): string {
-  const body = result.response.body;
-  if (body && typeof body === 'object' && 'guid' in body && typeof body.guid === 'string' && body.guid) {
-    return body.guid;
-  }
-  if (body && typeof body === 'object' && 'status' in body) {
-    const status = String(body.status ?? 'unknown');
-    const validations = 'validations' in body ? JSON.stringify(body.validations) : '';
-    throw new Error(`Segfy calculate retornou ${status}${validations ? `: ${validations}` : ''}`);
-  }
-  throw new Error('A Segfy respondeu o calculate, mas não devolveu GUID da cotação.');
-}
-
-export function calculateStatus(result: CalcularResult): string {
-  const body = result.response.body;
-  if (body && typeof body === 'object' && 'status' in body) {
-    return String(body.status ?? 'unknown');
-  }
-  return 'unknown';
-}
-
-async function getQuoteSummaryWithRetry(guid: string): Promise<QuoteSummary> {
-  let lastError: Error | null = null;
-
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    try {
-      return await getQuoteSummary(guid);
-    } catch (e) {
-      lastError = e as Error;
-      await wait(1500);
-    }
-  }
-
-  throw lastError ?? new Error('Não foi possível normalizar o resultado da cotação.');
-}
-
 export async function runAutoF1Quote(
   request: AutoF1QuoteRequest,
   timeoutMs = DEFAULT_QUOTE_TIMEOUT_MS,
   tenantId?: string,
 ): Promise<AutoF1QuoteRun> {
   const startedAt = Date.now();
-  const callbackId = createCallbackId();
-  const safeTimeoutMs = Math.min(Math.max(timeoutMs, 5000), MAX_QUOTE_TIMEOUT_MS);
 
   // Carrega config da corretora antes do build. Sem config → fail-fast com erro descritivo.
   // tenantId padrão pra rpi (compat retroativa enquanto callers não foram totalmente migrados).
@@ -578,54 +425,10 @@ export async function runAutoF1Quote(
     commission: ramoCommission ?? ins.commission,
   }));
 
-  const { payload, vehicleProfile } = buildAutoF1Payload(request, callbackId, {
+  const { payload, vehicleProfile } = buildAutoF1Payload(request, {
     coverage,
     insurers,
     vehicleType,
   });
-  const session = openSocket(callbackId);
-
-  try {
-    await waitForSocketConnect(session, 8000);
-    const calculate = await postCalcular(payload, callbackId);
-    const guid = extractGuid(calculate);
-    const timedOut = await waitForResultWindow(session, safeTimeoutMs);
-    const events = await closeSocket(session, `auto_f1_${callbackId.slice(0, 8)}`);
-    const quoteSummary = await getQuoteSummaryWithRetry(guid);
-    const counts = eventCounts(events);
-
-    const response: AutoF1QuoteRun = {
-      ok: true,
-      source: 'segfy-calculate-socket',
-      guid,
-      callbackId,
-      quoteRoomPath: `/quote-room/${guid}`,
-      quoteSummary,
-      socketConnectedBeforeCalculate: true,
-      calculateStatus: calculateStatus(calculate),
-      mode: request.answers.mode,
-      vehicleProfile,
-      ramo,
-      events: {
-        ...counts,
-        timedOut,
-      },
-      elapsedMs: Date.now() - startedAt,
-    };
-
-    await dumpJSON(`auto_f1_result_${guid}`, {
-      callbackId,
-      guid,
-      mode: request.answers.mode,
-      vehicleProfile,
-      events: response.events,
-      elapsedMs: response.elapsedMs,
-      quoteSummary,
-    });
-
-    return response;
-  } catch (e) {
-    await closeSocket(session, `auto_f1_${callbackId.slice(0, 8)}_aborted`);
-    throw e;
-  }
+  return runSegfyQuote(payload, ramo, request.answers.mode, vehicleProfile, startedAt, timeoutMs);
 }

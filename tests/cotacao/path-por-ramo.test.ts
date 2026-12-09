@@ -27,17 +27,18 @@ test('segfyRamoPath monta o path versionado por ramo', () => {
   assert.equal(segfyRamoPath('residence', 'show-results'), '/api/residence/version/1.0/show-results');
 });
 
-test('postCalcular: default vehicle; residence troca só o path e mantém callback no config', async () => {
+test('postCalcular: default vehicle; residence troca o path e descarta o callback antigo', async () => {
   d.calls.length = 0;
   d.reply = () => ({ ok: true, status: 200, body: { status: 'OK', guid: 'G' } });
 
-  await postCalcular({ config: { insurers: [] }, data: {} }, 'CB-VEH');
-  await postCalcular({ config: { insurers: [] }, data: {} }, 'CB-RES', 'residence');
+  await postCalcular({ config: { insurers: [], callback: 'CB-VEH' }, data: {} });
+  await postCalcular({ config: { insurers: [], callback: 'CB-RES' }, data: {} }, 'residence');
 
   assert.equal(d.calls[0].path, '/api/vehicle/version/1.0/calculate');
   assert.equal(d.calls[1].path, '/api/residence/version/1.0/calculate');
   const body = d.calls[1].body as { config: { callback: string } };
-  assert.equal(body.config.callback, 'CB-RES');
+  assert.equal(Object.hasOwn(body.config, 'callback'), false);
+  assert.equal(Object.hasOwn((d.calls[0].body as { config: object }).config, 'callback'), false);
 });
 
 test('getResultado: default vehicle; residence troca o path com o mesmo body', async () => {
@@ -73,15 +74,10 @@ test('company-list: vehicle manda vehicle_type; residence manda só o config (se
   assert.equal(d.calls.length, 2);
 });
 
-test('runResidencialQuote: socket antes do calculate, path residence, comissão do painel, ramo no resultado', async () => {
+test('runResidencialQuote: calcula uma vez e consulta pelo guid no path residence, comissão do painel, ramo no resultado', async () => {
   d.calls.length = 0;
-  d.closedSockets.length = 0;
   d.config = { coberturas: { residencial: COBERTURA_RESIDENCIAL }, comissoes: { residencial: 10 } };
-  // Empresa que emitiu STEP já emitiu RESULT → a janela fecha no primeiro ciclo.
-  d.socketEvents = [
-    { action: 'STEP', data: { company: { name: 'porto' } } },
-    { action: 'RESULT', data: { company: { name: 'porto' } } },
-  ];
+  d.socketConnectFails = true;
   d.reply = (path) => {
     if (path.endsWith('/calculate')) return { ok: true, status: 200, body: { status: 'OK', guid: 'GUID-RES' } };
     if (path.endsWith('/show-results')) return showResultsMinimo('GUID-RES');
@@ -94,10 +90,8 @@ test('runResidencialQuote: socket antes do calculate, path residence, comissão 
   assert.equal(r.guid, 'GUID-RES');
   assert.equal(r.ramo, 'residencial');
   assert.equal(r.vehicleProfile, 'none');
-  assert.equal(r.quoteRoomPath, '/quote-room/GUID-RES');
-  assert.equal(r.events.result, 1);
-  assert.equal(r.events.timedOut, false);
-  assert.ok(r.quoteSummary.options.length >= 1);
+  assert.equal(r.quoteRoomPath, '/quote-room/GUID-RES?ramo=residencial');
+  assert.ok(r.quoteSummary && r.quoteSummary.options.length >= 1);
 
   const paths = d.calls.map((c) => c.path);
   const calcIdx = paths.indexOf('/api/residence/version/1.0/calculate');
@@ -106,10 +100,10 @@ test('runResidencialQuote: socket antes do calculate, path residence, comissão 
   assert.ok(paths.indexOf('/api/residence/version/1.0/show-results') > calcIdx);
 
   const calc = d.calls[calcIdx].body as { config: { insurers: Array<{ name: string; commission: number }>; callback: string; reference: string } };
-  assert.equal(calc.config.callback, r.callbackId);
+  assert.equal(Object.hasOwn(calc.config, 'callback'), false);
   assert.match(calc.config.reference, /^robocote-res-/);
   assert.deepEqual(calc.config.insurers, [{ name: 'porto', commission: 10 }, { name: 'hdi', commission: 10 }], 'comissão do painel vale pra todas');
-  assert.deepEqual(d.closedSockets, [`res_f1_${r.callbackId.slice(0, 8)}`]);
+  assert.deepEqual(d.closedSockets, []);
 });
 
 test('runResidencialQuote: sem comissão no painel usa a de cada seguradora; sem cobertura configurada falha antes da rede', async () => {
@@ -131,8 +125,8 @@ test('runResidencialQuote: sem comissão no painel usa a de cada seguradora; sem
   assert.equal(d.calls.length, 0);
 });
 
-test('runResidencialQuote: calculate rejeitado fecha o socket como abortado e propaga o erro', async () => {
-  d.closedSockets.length = 0;
+test('runResidencialQuote: calculate rejeitado propaga o erro sem consultar resultados', async () => {
+  d.calls.length = 0;
   d.config = { coberturas: { residencial: COBERTURA_RESIDENCIAL } };
   d.reply = (path) => {
     if (path.endsWith('/calculate')) return { ok: true, status: 200, body: { status: 'VALIDACAO', validations: { 'residence.state': 'inválido' } } };
@@ -140,6 +134,40 @@ test('runResidencialQuote: calculate rejeitado fecha o socket como abortado e pr
   };
 
   await assert.rejects(runResidencialQuote({ answers: respostasResidencial() }, 45000, 'test'), /VALIDACAO/);
-  assert.equal(d.closedSockets.length, 1);
-  assert.match(d.closedSockets[0], /_aborted$/);
+  assert.deepEqual(d.calls.map((c) => c.path.split('/').at(-1)), ['calculate']);
+});
+
+
+test('quote room recupera resultado atrasado e falha transitória com o GUID original', async () => {
+  const { api } = await import('../../src/routes/api.js');
+  const guid = 'GUID-ATRASADO';
+  const path = `/cotacoes/${guid}/resumo?ramo=residencial`;
+  let consultas = 0;
+  d.calls.length = 0;
+  d.config = { coberturas: { residencial: COBERTURA_RESIDENCIAL } };
+  d.reply = (url) => {
+    if (url.endsWith('/calculate')) return { ok: true, status: 200, body: { status: 'OK', guid } };
+    if (url.endsWith('/show-results')) {
+      consultas += 1;
+      if (consultas === 2) return { ok: false, status: 503, body: {} };
+      if (consultas < 4) return { ok: true, status: 200, body: { status: 'OK', guid, results: [] } };
+      return showResultsMinimo(guid);
+    }
+    return COMPANY_LIST;
+  };
+  const quote = await runResidencialQuote({ answers: respostasResidencial() }, 45000, 'test');
+  assert.equal(quote.guid, guid);
+  assert.equal(quote.quoteSummary, null);
+  assert.equal((await api.request(path)).status, 502);
+  assert.equal((await api.request(path)).status, 202);
+  const ready = await api.request(path);
+  assert.equal(ready.status, 200);
+  const summary = await ready.json() as { guid: string; options: Array<{ annualPremium: number }> };
+  assert.equal(summary.guid, guid);
+  assert.ok(summary.options[0].annualPremium > 0);
+  assert.equal(d.calls.filter((call) => call.path.endsWith('/calculate')).length, 1);
+  const results = d.calls.filter((call) => call.path.endsWith('/show-results'));
+  assert.equal(results.length, 4);
+  assert.ok(results.every((call) => call.path.includes('/residence/')));
+  assert.ok(results.every((call) => (call.body as { data: { guid: string } }).data.guid === guid));
 });

@@ -1,3 +1,4 @@
+import type { SegfyRamo } from '../segfy/calcular.js';
 import { getResultado, type ResultadoResponse } from '../segfy/resultado.js';
 import type { SegfyResponse } from '../segfy/client.js';
 import { dumpJSON } from '../utils/logger.js';
@@ -9,6 +10,8 @@ type JsonRecord = Record<string, unknown>;
  * mas fica local: a apresentação não pode depender do motor da conversa.
  */
 export type QuoteRamo = 'auto' | 'moto' | 'caminhao' | 'residencial';
+
+export const SEGFY_RAMO_BY_QUOTE_RAMO: Record<QuoteRamo, SegfyRamo> = { auto: 'vehicle', moto: 'vehicle', caminhao: 'vehicle', residencial: 'residence' };
 
 export interface QuoteCoverageSummary {
   coverageType: string;
@@ -612,6 +615,12 @@ function buildCustomer(
   };
 }
 
+export class QuoteResultsPending extends Error {
+  constructor() {
+    super('As seguradoras ainda não retornaram opções calculadas para esta cotação.');
+  }
+}
+
 export function normalizeQuoteSummary(
   response: SegfyResponse<ResultadoResponse>,
   customerOverride?: QuoteCustomerInfo,
@@ -621,7 +630,7 @@ export function normalizeQuoteSummary(
   const body = response.body;
   const options = normalizeOptions(body, ramo);
   if (options.length === 0) {
-    throw new Error('As seguradoras ainda não retornaram opções calculadas para esta cotação.');
+    throw new QuoteResultsPending();
   }
 
   const recommendations = ramo === 'residencial'
@@ -678,9 +687,12 @@ export async function getQuoteSummary(
   customerOverride?: QuoteCustomerInfo,
   agentName: string = 'Robocote',
   ramo: QuoteRamo = 'auto',
+  signal?: AbortSignal,
 ): Promise<QuoteSummary> {
-  // auto/moto/caminhão rodam no mesmo motor 'vehicle'; só residencial tem path próprio.
-  const response = await getResultado({ guid }, ramo === 'residencial' ? 'residence' : 'vehicle');
+  const response = await getResultado({ guid }, SEGFY_RAMO_BY_QUOTE_RAMO[ramo], signal);
+  if (!response.ok || !response.body || typeof response.body !== 'object') {
+    throw new Error('A consulta de resultados da Segfy está indisponível.');
+  }
   if (ramo === 'residencial') await dumpResidencialBruto(guid, response);
   return normalizeQuoteSummary(response, customerOverride, agentName, ramo);
 }
